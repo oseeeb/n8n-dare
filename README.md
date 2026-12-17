@@ -29,6 +29,7 @@ du routeur de callbacks pawaPay, et un dépôt où les **workflows sont des fich
 | `scripts/master-bootstrap.sh` | mise en place sur le master, étape par étape |
 | `.github/workflows/cicd.yml` | validation, déploiement des workflows, montée de version |
 | `CLAUDE.md` | règles d'écriture des workflows pour Claude Code |
+| `docs/` | fiche de chaque workflow métier (ex. `ktoon-annonces-reseaux-sociaux.md`) |
 
 Démarrage : `DEPLOIEMENT-K3S.md`. Au quotidien : `CICD.md` et `ACCES.md`.
 
