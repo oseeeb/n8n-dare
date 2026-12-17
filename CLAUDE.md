@@ -98,7 +98,9 @@ Pas d'`id`, `versionId`, `createdAt`, `pinData` au niveau du workflow : ils sont
 d'un credential par nom et échec explicite s'il manque, `executions --data`, catalogue des nœuds
 extrait de l'image, webhook ping, vérification HMAC (valide → 200, signature fausse → 401,
 horodatage périmé → 401), `$env.WF_*` dans un nœud Code, secrets de n8n lus par `*_FILE`, système de
-fichiers en lecture seule. **Pas encore vérifié** : le déploiement sur le cluster lui-même.
+fichiers en lecture seule. **Sur le cluster (2026-12-17)** : déploiement par `master-bootstrap.sh`,
+pipeline, `/webhook/ping` → 200, `/webhook/router/demo` sans signature → 401. **Pas encore vérifié
+sur le cluster** : signature HMAC valide (aucune plateforme du routeur branchée, pas de `WF_ROUTER_SECRET_*`).
 
 ## 5. Infra (rappel)
 

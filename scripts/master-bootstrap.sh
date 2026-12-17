@@ -131,6 +131,9 @@ step_owner() {
       -d "{\"emailOrLdapLoginId\":\"$N8N_OWNER_EMAIL\",\"password\":\"$N8N_OWNER_PASSWORD\"}" \
       || { echo "   connexion refusée"; exit 1; }
   fi
+  # N8N_PROTOCOL=https : le cookie de session est « Secure » et curl ne le renvoie pas en HTTP par le
+  # port-forward. On lève ce drapeau dans le fichier de cookies local (rien ne passe par la ligne de commande).
+  sed -i 's/\tTRUE\t\([0-9]*\tn8n-auth\t\)/\tFALSE\t\1/' "$JAR"
   # La session doit être valide (n8n limite les connexions : 429 après quelques essais rapprochés).
   [ "$(curl -s -b "$JAR" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/rest/login")" = "200" ] \
     || { echo "   session n8n invalide (trop de tentatives ? attendre quelques minutes et relancer l'étape owner)"; exit 1; }

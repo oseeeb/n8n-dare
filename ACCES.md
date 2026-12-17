@@ -1,7 +1,8 @@
 # Accès — n8n sur le cluster k3s de développement
 
 Master `mail.osee-dev.cm` (`167.86.124.136`), namespace `n8n`. Aucune valeur secrète dans ce fichier.
-**À compléter après le déploiement** (date, échéance du certificat).
+Déployé le 2026-12-17 (n8n 2.49.9). Certificat `n8n-tls` : échéance 2027-03-17, renouvelé par
+cert-manager.
 
 ## URL
 
