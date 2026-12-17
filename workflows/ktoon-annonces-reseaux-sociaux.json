@@ -1,0 +1,930 @@
+{
+  "name": "KToon - Annonces réseaux sociaux",
+  "active": false,
+  "tags": [
+    "ktoon",
+    "réseaux sociaux"
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all"
+  },
+  "nodes": [
+    {
+      "id": "cce6afbf-4d74-5bbb-8519-827a5c2b461b",
+      "name": "POST /webhook/ktoon/content",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ktoon/content",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "34f30e2b-0513-59f4-a31e-ece642a673c9"
+    },
+    {
+      "id": "d51802ac-37fb-52ef-a9e6-ab5e1814471f",
+      "name": "Vérifier et préparer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 1. Vérifie la signature du backend KToon (module webhooks, contrat X-KToon-*) :\n//    X-KToon-Signature = \"sha256=\" + hex(HMAC-SHA256(secret, timestamp + \".\" + corps brut)).\n// 2. Écarte les doublons (livraison « au moins une fois »), les tests, le 18+, les contenus\n//    protégés par un code, et les chapitres publiés en même temps que leur œuvre.\n// 3. Prépare la fiche (« brief ») que Claude utilisera pour rédiger les posts.\nconst crypto = require('crypto');\nconst item = $input.first();\nconst h = item.json.headers || {};\nconst secret = $env.WF_KTOON_EVENTS_SECRET;\nconst ts = h['x-ktoon-timestamp'] || '';\nconst sig = h['x-ktoon-signature'] || '';\nconst raw = item.binary && item.binary.data ? Buffer.from(item.binary.data.data, 'base64').toString('utf8') : '';\n\nlet valid = false;\nlet reason = '';\nif (!secret) reason = 'secret WF_KTOON_EVENTS_SECRET absent';\nelse if (!ts || !sig.startsWith('sha256=')) reason = 'en-têtes de signature absents';\nelse if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) reason = 'horodatage hors fenêtre de 5 minutes';\nelse {\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + raw).digest('hex');\n  valid = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));\n  if (!valid) reason = 'signature invalide';\n}\nlet ev = {};\ntry { ev = JSON.parse(raw); } catch (e) { valid = false; reason = 'corps non JSON'; }\nif (!valid) return [{ json: { valid, reason } }];\n\nconst FORMAT = {\n  WEBTOON: 'webtoon', MANGA: 'manga', COMICS: 'comics', BD: 'bande dessinée',\n  ONESHOT: 'one-shot (histoire complète en un épisode)', NOVEL: 'roman', BOOK: 'livre', VIDEO: 'série vidéo',\n};\nconst ACTION = {\n  WEBTOON: 'lire le webtoon', MANGA: 'lire le manga', COMICS: 'lire le comics', BD: 'lire la BD',\n  ONESHOT: 'lire le one-shot', NOVEL: 'lire le roman', BOOK: 'lire le livre', VIDEO: \"regarder l'épisode\",\n};\nconst RATING = { ALL_AGES: 'tous publics', TEEN_13: '13 ans et +', MATURE_16: '16 ans et +', ADULT_18: '18 ans et +' };\nconst tr = (t) => (t ? t.fr || t.en || Object.values(t)[0] || {} : {});\nconst cut = (s, n) => (s && s.length > n ? s.slice(0, n) + '…' : s || '');\n\nconst work = ev.work || null;\nconst chapter = ev.chapter || null;\nconst post = ev.post || null;\n\nlet announce = true;\nlet skip = '';\nconst seen = $getWorkflowStaticData('global');\nseen.ids = seen.ids || [];\nif (seen.ids.includes(ev.id)) { announce = false; skip = 'événement déjà reçu'; }\nelse if (ev.type === 'test') { announce = false; skip = 'événement de test (rien n’est publié)'; }\nelse if (!['work.published', 'chapter.published', 'post.published'].includes(ev.type)) { announce = false; skip = 'type inconnu : ' + ev.type; }\nelse if (work && work.contentRating === 'ADULT_18') { announce = false; skip = 'œuvre 18+ : jamais annoncée'; }\nelse if ((work && work.locked) || (chapter && chapter.locked)) { announce = false; skip = 'contenu protégé par un code d’accès'; }\nelse if (ev.type === 'chapter.published' && work && work.publishedAt\n  && new Date(ev.occurredAt) - new Date(work.publishedAt) < 24 * 3600e3) {\n  announce = false; skip = 'chapitre publié avec son œuvre : l’annonce de l’œuvre suffit';\n}\nif (ev.id && !seen.ids.includes(ev.id)) seen.ids = [...seen.ids, ev.id].slice(-500);\n\nconst brief = { type: ev.type, site: ev.site && ev.site.url };\nif (work) {\n  const w = tr(work.translations);\n  Object.assign(brief, {\n    oeuvre: w.title,\n    resume: cut(w.description, 1500),\n    format: FORMAT[work.format] || work.format,\n    action: ACTION[work.format] || 'découvrir l’œuvre',\n    public: RATING[work.contentRating] || work.contentRating,\n    avertissement16: work.contentRating === 'MATURE_16',\n    genres: work.genres || [],\n    tags: work.tags || [],\n    nombreDeChapitres: work.chaptersCount,\n    createur: work.creator && work.creator.pseudonym,\n    reseauxDuCreateur: (work.creator && work.creator.socialLinks) || null,\n    lien: work.url,\n    image: work.coverUrl || work.bannerUrl,\n  });\n}\nif (chapter) {\n  const c = tr(chapter.translations);\n  Object.assign(brief, {\n    chapitre: {\n      numero: chapter.number,\n      titre: c.title || null,\n      resume: cut(c.description, 800) || null,\n      gratuit: chapter.isFree,\n      prixCredits: chapter.isFree ? 0 : chapter.priceCredits,\n      gratuitApresJours: chapter.isFree ? null : chapter.waitUnlockDays,\n      dureeMinutes: chapter.durationSeconds ? Math.round(chapter.durationSeconds / 60) : null,\n    },\n    lien: chapter.url,\n    image: chapter.thumbnailUrl || brief.image,\n  });\n}\nif (post) {\n  Object.assign(brief, {\n    post: { titre: post.title, extrait: cut(post.excerpt, 1200) },\n    createur: post.creator && post.creator.pseudonym,\n    reseauxDuCreateur: (post.creator && post.creator.socialLinks) || null,\n    lien: post.url,\n    image: post.imageUrl || null,\n  });\n}\nif (!brief.image) brief.image = $env.WF_KTOON_DEFAULT_IMAGE || null;\n\nreturn [{ json: { valid, reason, announce, skip, eventId: ev.id, type: ev.type, brief } }];\n"
+      }
+    },
+    {
+      "id": "4e311b89-d96b-5e3b-9fdd-cf19a283a45d",
+      "name": "Signature valide ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1fb0f9fe-742b-5239-b55a-96d4d30fda95",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2ef1912a-072c-5dda-b8bd-4aca77e8ba73",
+      "name": "202 reçu",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, announce: $json.announce, skip: $json.skip || null }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "e5460507-e026-5e06-9410-e0150158c0f0",
+      "name": "401 refusé",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: false, reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "bc7d9632-9687-5f40-bcf0-f7dd537b5fc5",
+      "name": "À annoncer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f6fdf9cb-dcab-5db0-92e1-0fc1a0dfb45b",
+              "leftValue": "={{ $json.announce }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c20647e9-0f0c-5691-93d2-5fbbf7561137",
+      "name": "Ignoré",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {},
+      "notes": "Raison dans le champ skip : test, doublon, 18+, code d'accès, chapitre publié avec son œuvre."
+    },
+    {
+      "id": "bebb8120-1587-5c77-b56c-d931d6077b36",
+      "name": "Rédiger les posts",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1200,
+        -200
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "=Fiche du contenu publié sur KToon :\n{{ JSON.stringify($json.brief, null, 2) }}",
+        "hasOutputParser": false,
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "Tu es le community manager de KToon, la plateforme africaine francophone de webtoons, BD, mangas, romans et séries vidéo (communauté surtout au Cameroun et en Afrique francophone).\n\nÀ partir de la fiche JSON d'un contenu qui vient d'être publié, tu rédiges un post DIFFÉRENT pour chaque réseau, pensé pour ce réseau, qui donne envie à la communauté d'aller sur KToon pour lire la BD, lire le roman ou regarder la vidéo. Ne recopie pas le résumé : raconte l'accroche (enjeu, ambiance, personnage), pose une question ou un suspense, termine par un appel à l'action clair adapté au format (champ \"action\" de la fiche).\n\nRègles communes :\n- Français vivant et chaleureux, sans exagération ni cliché marketing. Tutoiement de la communauté accepté.\n- N'invente rien : aucun fait, date, prix, nombre de chapitres, récompense ou personnage absent de la fiche.\n- Cite le créateur par son pseudonyme. Si \"reseauxDuCreateur\" contient un compte du même réseau, mentionne-le (@identifiant) ; sinon ne fabrique pas d'identifiant.\n- Chapitre : précise le numéro ; s'il est gratuit, dis-le ; s'il est payant et \"gratuitApresJours\" est renseigné, tu peux dire qu'il devient gratuit après ce nombre de jours.\n- Post de créateur : présente-le comme une actualité du créateur, sans le paraphraser entièrement.\n- Si \"avertissement16\" est vrai, ajoute « ⚠️ 16+ » de façon visible et reste sobre.\n- Hashtags : #KToon toujours ; un hashtag de format (#Webtoon, #BD, #Manga, #Roman, #SérieVidéo…) ; des hashtags tirés des genres et tags ; #BDAfricaine ou #AuteurAfricain quand c'est pertinent. Sans espaces ni ponctuation.\n- Emojis avec mesure (2 à 5 selon le réseau).\n- Le lien est le champ \"lien\" de la fiche, recopié à l'identique.\n\nPar réseau :\n- \"telegram\" : 400 à 900 caractères, texte simple (ni HTML ni Markdown) structuré par des emojis et des sauts de ligne ; le lien en fin de texte ; 3 à 5 hashtags à la fin.\n- \"facebook\" : 2 à 4 courts paragraphes, ton conversationnel, une question pour faire réagir en commentaire, le lien sur sa propre ligne, 3 à 6 hashtags à la fin.\n- \"instagram\" : légende de 600 à 1500 caractères, première ligne très accrocheuse, sauts de ligne aérés, AUCUN lien (Instagram ne les rend pas cliquables) : écris « 🔗 Lien en bio » ; 10 à 15 hashtags groupés à la fin.\n- \"x\" : 280 caractères maximum EN COMPTANT le lien comme 23 caractères ; une phrase-choc, le lien, 1 à 3 hashtags.\n- \"whatsapp\" : court (300 à 600 caractères), mise en forme WhatsApp (*gras*, _italique_), ton de message à des amis, le lien à la fin, pas plus de 2 hashtags.\n\nRéponds UNIQUEMENT avec un objet JSON valide, sans texte autour ni bloc de code, de la forme :\n{\"accroche\": \"une phrase résumant l'angle choisi\", \"telegram\": \"…\", \"facebook\": \"…\", \"instagram\": \"…\", \"x\": \"…\", \"whatsapp\": \"…\", \"hashtags\": [\"#KToon\", \"…\"]}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "cf71759a-11d1-513e-859d-a6e4984f257f",
+      "name": "Claude",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-opus-5-5"
+        },
+        "options": {
+          "maxTokensToSample": 8000,
+          "thinkingMode": "adaptive",
+          "effort": "low"
+        }
+      },
+      "credentials": {
+        "anthropicApi": {
+          "name": "Anthropic"
+        }
+      }
+    },
+    {
+      "id": "c13fc9d1-272e-5012-8041-942842cd4743",
+      "name": "Contrôler les posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        -200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Lit la réponse de Claude, la contrôle et prépare le formulaire de validation.\nconst NETWORKS = ['telegram', 'facebook', 'instagram', 'x', 'whatsapp'];\nconst LABEL = { telegram: 'Telegram', facebook: 'Facebook', instagram: 'Instagram', x: 'X', whatsapp: 'WhatsApp' };\nconst prev = $('Vérifier et préparer').first().json;\nconst brief = prev.brief;\nlet text = String($json.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '');\nconst start = text.indexOf('{');\nconst end = text.lastIndexOf('}');\nlet posts;\ntry { posts = JSON.parse(text.slice(start, end + 1)); } catch (e) {\n  throw new Error('Réponse de Claude illisible (JSON attendu) : ' + text.slice(0, 300));\n}\nconst missing = NETWORKS.filter((n) => typeof posts[n] !== 'string' || !posts[n].trim());\nif (missing.length) throw new Error('Posts manquants dans la réponse de Claude : ' + missing.join(', '));\n\nconst link = brief.lien;\nconst URL_RE = /https?:\\/\\/\\S+/g;\n// X compte chaque lien pour 23 caractères.\nconst xLength = (s) => s.replace(URL_RE, 'x'.repeat(23)).length;\nfor (const n of ['telegram', 'facebook', 'x', 'whatsapp']) {\n  if (link && !posts[n].includes(link)) posts[n] = posts[n].trim() + '\\n' + link;\n}\nposts.instagram = posts.instagram.replace(URL_RE, '').trim();\nif (xLength(posts.x) > 280) {\n  const rest = posts.x.replace(link, '').trim();\n  const room = 280 - 24;\n  posts.x = (rest.length > room ? rest.slice(0, room - 1).replace(/\\s+\\S*$/, '') + '…' : rest) + '\\n' + link;\n}\n\n// Réseaux branchés (comptes créés), dans l'ordre ; WhatsApp est toujours proposé (publication manuelle).\nconst enabled = String($env.WF_SOCIAL_NETWORKS || '').split(',').map((s) => s.trim().toLowerCase()).filter((n) => NETWORKS.includes(n) && n !== 'whatsapp');\nconst offered = [...enabled, 'whatsapp'];\nconst fields = [\n  { fieldLabel: 'Décision', fieldType: 'radio', requiredField: true,\n    fieldOptions: { values: [{ option: 'Publier' }, { option: 'Ne pas publier' }] } },\n  { fieldLabel: 'Réseaux', fieldType: 'checkbox', requiredField: false,\n    fieldOptions: { values: offered.map((n) => ({ option: LABEL[n] })) } },\n  ...NETWORKS.map((n) => ({ fieldLabel: LABEL[n], fieldType: 'textarea', defaultValue: posts[n] })),\n];\n\nconst preview = [\n  (brief.type === 'work.published' ? 'Nouvelle œuvre' : brief.type === 'chapter.published' ? 'Nouveau chapitre' : 'Nouveau post de créateur')\n    + ' : ' + (brief.oeuvre || (brief.post && brief.post.titre) || ''),\n  'Créateur : ' + (brief.createur || '?'),\n  'Lien : ' + link,\n  brief.image ? 'Visuel : ' + brief.image : 'Visuel : aucun',\n  'Angle proposé : ' + (posts.accroche || ''),\n  '',\n  'Réseaux branchés : ' + (enabled.length ? enabled.map((n) => LABEL[n]).join(', ') : 'aucun pour l’instant') + ' ; WhatsApp : texte envoyé par e-mail pour publication manuelle.',\n  'Ouvre le formulaire pour relire, corriger chaque texte, cocher les réseaux et décider.',\n].join('\\n');\n\nreturn [{ json: { eventId: prev.eventId, brief, posts, offered, preview,\n  subject: '[KToon] Posts à valider : ' + (brief.oeuvre || (brief.post && brief.post.titre) || 'nouveau contenu'),\n  formJson: JSON.stringify(fields) } }];\n"
+      }
+    },
+    {
+      "id": "0b687072-fb8b-5059-bf84-262ddbd4a43e",
+      "name": "Validation par l'admin",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1680,
+        -200
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "sendAndWait",
+        "fromEmail": "={{ $env.WF_SOCIAL_FROM_EMAIL }}",
+        "toEmail": "={{ $env.WF_SOCIAL_REVIEW_EMAIL }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.preview }}",
+        "responseType": "customForm",
+        "defineForm": "json",
+        "jsonOutput": "={{ $json.formJson }}",
+        "options": {
+          "messageButtonLabel": "Relire et décider",
+          "responseFormTitle": "Posts KToon à valider",
+          "responseFormButtonLabel": "Valider ma décision",
+          "responseFormCustomCss": ":root {\n\t--font-family: 'Open Sans', sans-serif; --font-weight-normal: 400; --font-weight-bold: 600;\n\t--font-size-body: 12px; --font-size-label: 14px; --font-size-test-notice: 12px; --font-size-input: 14px;\n\t--font-size-header: 20px; --font-size-paragraph: 14px; --font-size-link: 12px; --font-size-error: 12px;\n\t--font-size-html-h1: 28px; --font-size-html-h2: 20px; --font-size-html-h3: 16px; --font-size-html-h4: 14px;\n\t--font-size-html-h5: 12px; --font-size-html-h6: 10px; --font-size-subheader: 14px;\n\t--color-background: #fbfcfe; --color-test-notice-text: #e6a23d; --color-test-notice-bg: #fefaf6;\n\t--color-test-notice-border: #f6dcb7; --color-card-bg: #ffffff; --color-card-border: #dbdfe7;\n\t--color-card-shadow: rgba(99, 77, 255, 0.06); --color-link: #7e8186; --color-header: #525356;\n\t--color-label: #555555; --color-input-border: #dbdfe7; --color-input-text: #3a3d42;\n\t--color-focus-border: rgb(90, 76, 194); --color-submit-btn-bg: #ff6d5a; --color-submit-btn-text: #ffffff;\n\t--color-error: #ea1f30; --color-required: #ff6d5a; --color-clear-button-bg: #7e8186;\n\t--color-html-text: #555; --color-html-link: #ff6d5a; --color-header-subtext: #7e8186;\n\t--border-radius-card: 8px; --border-radius-input: 6px; --border-radius-clear-btn: 50%; --card-border-radius: 8px;\n\t--padding-container-top: 24px; --padding-card: 24px; --padding-test-notice-vertical: 12px;\n\t--padding-test-notice-horizontal: 24px; --margin-bottom-card: 16px; --padding-form-input: 12px;\n\t--card-padding: 24px; --card-margin-bottom: 16px;\n\t--container-width: 640px; --submit-btn-height: 48px; --checkbox-size: 18px;\n\t--box-shadow-card: 0px 4px 16px 0px var(--color-card-shadow); --opacity-placeholder: 0.5;\n}\ntextarea.form-input { min-height: 220px; line-height: 1.5; }\n.card p { text-align: left; }"
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "name": "KToon SMTP"
+        }
+      }
+    },
+    {
+      "id": "b31a730a-a6a4-5818-ba4e-242a9863acad",
+      "name": "Publier ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        -200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "684d6d96-906b-5e39-b027-1db9d77b5936",
+              "leftValue": "={{ ($json.data || $json)['Décision'] }}",
+              "rightValue": "Publier",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "79402240-4c35-5ebd-b536-77ceb34e0128",
+      "name": "Un post par réseau",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        -300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Une sortie par réseau coché, avec le texte tel que l'admin l'a validé.\nconst LABEL = { telegram: 'Telegram', facebook: 'Facebook', instagram: 'Instagram', x: 'X', whatsapp: 'WhatsApp' };\nconst ready = $('Contrôler les posts').first().json;\nconst answer = $json.data || $json;\n// Le formulaire n8n échappe le HTML saisi : on rend les caractères d'origine.\nconst decode = (s) => String(s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"').replace(/&#39;/g, \"'\").replace(/&amp;/g, '&');\nlet picked = answer['Réseaux'] || [];\nif (typeof picked === 'string') picked = picked ? [picked] : [];\nconst out = [];\nfor (const n of ready.offered) {\n  if (!picked.includes(LABEL[n])) continue;\n  const text = decode(answer[LABEL[n]] || ready.posts[n]).trim();\n  if (!text) continue;\n  out.push({ json: { network: n, text, url: ready.brief.lien, imageUrl: ready.brief.image,\n    title: ready.brief.oeuvre || (ready.brief.post && ready.brief.post.titre) || '', eventId: ready.eventId } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "a8fdfc3b-7981-5c8e-b7a1-6feb902deb19",
+      "name": "Non publié",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        -100
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "37782269-4a1f-5a0d-af01-31e067766abd",
+      "name": "Vers Telegram",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        -700
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "08c21fc0-3753-5662-87fb-a8f610563824",
+              "leftValue": "={{ $json.network }}",
+              "rightValue": "telegram",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ef99ec98-5e92-511a-a3cd-231de628915d",
+      "name": "Publier sur Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2640,
+        -700
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendPhoto",
+        "chatId": "={{ $env.WF_TELEGRAM_CHAT_ID }}",
+        "binaryData": false,
+        "file": "={{ $json.imageUrl }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "📖 Ouvrir sur KToon",
+                    "additionalFields": {
+                      "url": "={{ $json.url }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "caption": "={{ $json.text }}",
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "name": "Telegram KToon"
+        }
+      },
+      "disabled": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "da742e91-aa2c-51bb-9066-480a3d55d2de",
+      "name": "Vers Facebook",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        -500
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1448dc11-a966-5d24-ae23-04456ce3470c",
+              "leftValue": "={{ $json.network }}",
+              "rightValue": "facebook",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "061bcfae-8e87-540c-b041-3e28ab01bd80",
+      "name": "Publier sur Facebook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        -500
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v25.0/{{ $env.WF_FACEBOOK_PAGE_ID }}/photos",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "facebookGraphApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.imageUrl }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "facebookGraphApi": {
+          "name": "Facebook KToon"
+        }
+      },
+      "disabled": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "bf1f109d-bd67-5680-b7cb-2d7881855b22",
+      "name": "Vers Instagram",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        -300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "afbc4773-b11d-5bf3-a417-a3151ea11f1c",
+              "leftValue": "={{ $json.network }}",
+              "rightValue": "instagram",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e6df892b-b378-53d5-9c06-7d438c7e099d",
+      "name": "Instagram : préparer le média",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        -300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v25.0/{{ $env.WF_INSTAGRAM_ACCOUNT_ID }}/media",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "facebookGraphApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "image_url",
+              "value": "={{ $json.imageUrl }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "facebookGraphApi": {
+          "name": "Facebook KToon"
+        }
+      },
+      "disabled": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "f94172c6-2265-5186-a0d0-d6f0e5dea8ce",
+      "name": "Instagram : publier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2880,
+        -300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v25.0/{{ $env.WF_INSTAGRAM_ACCOUNT_ID }}/media_publish",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "facebookGraphApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "creation_id",
+              "value": "={{ $json.id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "facebookGraphApi": {
+          "name": "Facebook KToon"
+        }
+      },
+      "disabled": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "4e66689c-aafd-5ca7-b2cc-94176e59cb42",
+      "name": "Vers X",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4c70d8bf-6fcb-51a1-b9a0-4c95d7d4994a",
+              "leftValue": "={{ $json.network }}",
+              "rightValue": "x",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8d44828d-df47-57fa-8f10-6363c323cb4b",
+      "name": "Publier sur X",
+      "type": "n8n-nodes-base.twitter",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -100
+      ],
+      "parameters": {
+        "resource": "tweet",
+        "operation": "create",
+        "text": "={{ $json.text }}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "twitterOAuth2Api": {
+          "name": "X KToon"
+        }
+      },
+      "disabled": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "d30e7e9c-95c0-5dfb-aa53-9f614f6b1710",
+      "name": "Vers WhatsApp",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fc2ca462-8ea8-5a4e-be41-833a7dee753f",
+              "leftValue": "={{ $json.network }}",
+              "rightValue": "whatsapp",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ab3a8a05-206d-54db-a246-957a2ce67dbe",
+      "name": "WhatsApp : texte à publier",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2640,
+        100
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "={{ $env.WF_SOCIAL_FROM_EMAIL }}",
+        "toEmail": "={{ $env.WF_SOCIAL_REVIEW_EMAIL }}",
+        "subject": "={{ '[KToon] À publier sur la chaîne WhatsApp : ' + $json.title }}",
+        "emailFormat": "text",
+        "text": "={{ 'Pas d’API WhatsApp pour les chaînes : copier le texte ci-dessous dans la chaîne KToon, avec le visuel.\\n\\nVisuel : ' + ($json.imageUrl || 'aucun') + '\\n\\n----------\\n' + $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "name": "KToon SMTP"
+        }
+      },
+      "notes": "WhatsApp n'a pas d'API pour publier dans une chaîne ou un statut : le texte validé part par e-mail."
+    }
+  ],
+  "connections": {
+    "POST /webhook/ktoon/content": {
+      "main": [
+        [
+          {
+            "node": "Vérifier et préparer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vérifier et préparer": {
+      "main": [
+        [
+          {
+            "node": "Signature valide ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valide ?": {
+      "main": [
+        [
+          {
+            "node": "202 reçu",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "401 refusé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "202 reçu": {
+      "main": [
+        [
+          {
+            "node": "À annoncer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "À annoncer ?": {
+      "main": [
+        [
+          {
+            "node": "Rédiger les posts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignoré",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Rédiger les posts",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rédiger les posts": {
+      "main": [
+        [
+          {
+            "node": "Contrôler les posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contrôler les posts": {
+      "main": [
+        [
+          {
+            "node": "Validation par l'admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation par l'admin": {
+      "main": [
+        [
+          {
+            "node": "Publier ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publier ?": {
+      "main": [
+        [
+          {
+            "node": "Un post par réseau",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Non publié",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Un post par réseau": {
+      "main": [
+        [
+          {
+            "node": "Vers Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Vers Facebook",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Vers Instagram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Vers X",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Vers WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vers Telegram": {
+      "main": [
+        [
+          {
+            "node": "Publier sur Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vers Facebook": {
+      "main": [
+        [
+          {
+            "node": "Publier sur Facebook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vers Instagram": {
+      "main": [
+        [
+          {
+            "node": "Instagram : préparer le média",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instagram : préparer le média": {
+      "main": [
+        [
+          {
+            "node": "Instagram : publier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vers X": {
+      "main": [
+        [
+          {
+            "node": "Publier sur X",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vers WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp : texte à publier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

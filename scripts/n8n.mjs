@@ -188,16 +188,23 @@ function validateAll(files) {
 }
 
 // ---------------------------------------------------------------- push
+// A missing credential blocks the push only where it would run: an enabled node of an
+// active workflow. Elsewhere (disabled node, inactive workflow) the node is sent without
+// it and a warning is printed; the next push binds it once it exists under that name.
 function toApiBody(wf, credIndex) {
-  const missing = [];
+  const missing = []; const deferred = [];
   const nodes = wf.nodes.map((n) => {
     const node = pick(n, NODE_KEYS);
     if (node.credentials) {
-      node.credentials = Object.fromEntries(Object.entries(node.credentials).map(([ctype, ref]) => {
+      const kept = {};
+      for (const [ctype, ref] of Object.entries(node.credentials)) {
         const found = credIndex.get(`${ctype}\u0000${ref.name}`);
-        if (!found) missing.push(`${ctype} « ${ref.name} » (nœud ${n.name})`);
-        return [ctype, { id: found?.id ?? ref.id, name: ref.name }];
-      }));
+        const label = `${ctype} « ${ref.name} » (nœud ${n.name})`;
+        if (found) kept[ctype] = { id: found.id, name: ref.name };
+        else if (n.disabled || wf.active !== true) deferred.push(label);
+        else missing.push(label);
+      }
+      if (Object.keys(kept).length) node.credentials = kept; else delete node.credentials;
     }
     return node;
   });
@@ -207,7 +214,7 @@ function toApiBody(wf, credIndex) {
     connections: wf.connections,
     settings: pick({ executionOrder: 'v1', ...(wf.settings || {}) }, SETTINGS_KEYS),
   };
-  return { body, missing };
+  return { body, missing, deferred };
 }
 
 async function ensureTags(names, cache) {
@@ -237,7 +244,8 @@ async function push(files, flags) {
   let failed = false;
   for (const f of files) {
     const wf = load(f);
-    const { body, missing } = toApiBody(wf, credIndex);
+    const { body, missing, deferred } = toApiBody(wf, credIndex);
+    deferred.forEach((d) => console.log(`  ! ${wf.name} : credential absent, nœud envoyé sans : ${d}`));
     if (missing.length) {
       console.log(`  ✗ ${wf.name} : credentials à créer d'abord dans n8n (même nom, même type) :`);
       missing.forEach((m) => console.log(`      - ${m}`));

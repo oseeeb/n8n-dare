@@ -70,7 +70,10 @@ Pas d'`id`, `versionId`, `createdAt`, `pinData` au niveau du workflow : ils sont
    JWT, hexadécimal de 64 caractères, paramètres `password|secret|token` en clair). Deux mécanismes :
    - **credentials n8n** (API tierces : Slack, Google, HTTP Header Auth…) : créés **à la main dans
      l'éditeur** par un humain ; le JSON ne porte que `{ "<type>": { "name": "…" } }` et `push` résout l'id
-     par nom et type. Si le credential manque, `push` échoue en le nommant : le demander à l'utilisateur.
+     par nom et type. Si le credential manque sur un nœud actif d'un workflow actif, `push` échoue en le
+     nommant : le demander à l'utilisateur. Sur un nœud désactivé (`"disabled": true`) ou dans un workflow
+     inactif, le nœud part sans credential avec un avertissement ; le push suivant le lie dès qu'il existe.
+     C'est ainsi qu'on prépare une intégration dont le compte n'existe pas encore.
    - **secrets lus par du code** (secret HMAC du routeur…) : variables `WF_*` du secret Kubernetes
      `n8n-workflow-env`, lues par `$env.WF_…`. Les ajouter = demander à l'utilisateur (voir `ACCES.md`).
 7. **Nœud Code** : JavaScript, `require('crypto')` autorisé, rien d'autre. Garder la logique courte ;
@@ -85,6 +88,11 @@ Pas d'`id`, `versionId`, `createdAt`, `pinData` au niveau du workflow : ils sont
 ### Exemples du dépôt
 
 - `ping.json` : `GET /webhook/ping` → JSON ; sert de test de fumée au pipeline. Ne pas supprimer.
+- `ktoon-annonces-reseaux-sociaux.json` : reçoit les événements signés du backend KToon (œuvre validée,
+  chapitre ouvert à tous, post public), fait rédiger par Claude un post par réseau, envoie un formulaire de
+  validation par e-mail à l'admin, puis publie sur les réseaux cochés. Fonctionnement, variables et
+  branchement de chaque réseau : `docs/ktoon-annonces-reseaux-sociaux.md`. Le prompt est dans le nœud
+  « Rédiger les posts » (message système) : c'est là qu'on ajuste le ton, les hashtags, les longueurs.
 - `routeur-pawapay-reception-demo.json` : cible d'une plateforme du routeur de callbacks
   (`oseeeb/passerelle-callback-dare`). Vérifie `X-Router-Signature`
   (`sha256=hex(HMAC-SHA256(secret, timestamp + "." + corps brut))`, fenêtre de 5 min) sur le corps
