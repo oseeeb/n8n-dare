@@ -1,0 +1,130 @@
+# Pipeline n8n (calque de oseeeb/passerelle-callback-dare/.github/workflows/cicd.yml).
+#
+#   PR / push ─► validate (scripts/n8n.mjs validate + test du script)
+#                   │ (main seulement)
+#                   ▼
+#                workflows : scripts/n8n.mjs push vers l'instance (API publique, secret N8N_API_KEY)
+#                            puis smoke test GET /webhook/ping
+#
+#   Lancement manuel ─► engine (si n8n_version) : kubectl set image deploy/n8n, rollout,
+#                       retour arrière automatique, /healthz/readiness (secret KUBECONFIG_B64)
+#                    ─► workflows (redéploie tout ; prune = désactive les workflows "git" retirés)
+#
+# Secrets GitHub : N8N_API_KEY et KUBECONFIG_B64, posés par scripts/master-bootstrap.sh.
+# Absents : le job concerné s'arrête avec un avertissement. Fonctionnement complet : CICD.md.
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      n8n_version:
+        description: "Version de n8n à déployer (ex. 2.49.9). Vide = ne pas toucher au moteur."
+        required: false
+        default: ""
+      prune:
+        description: "Désactiver les workflows gérés par git qui ne sont plus dans le dépôt"
+        type: boolean
+        default: false
+
+env:
+  NAMESPACE: n8n
+  N8N_URL: https://n8n.167.86.124.136.nip.io
+
+concurrency:
+  group: cicd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: node --check scripts/n8n.mjs
+      - run: node scripts/n8n.mjs validate
+      - name: Manifest pins an exact n8n version
+        run: "grep -Eq 'image: n8nio/n8n:[0-9]+\\.[0-9]+\\.[0-9]+$' deploy/k3s/n8n.yaml"
+
+  engine:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.n8n_version != ''
+    runs-on: ubuntu-latest
+    environment: { name: dev, url: "${{ env.N8N_URL }}" }
+    permissions: { contents: read }
+    env:
+      KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+      VERSION: ${{ github.event.inputs.n8n_version }}
+    steps:
+      - name: Configure kubectl
+        run: |
+          [ -n "$KUBECONFIG_B64" ] || { echo "::error::Secret KUBECONFIG_B64 absent (scripts/master-bootstrap.sh, étape cicd)"; exit 1; }
+          mkdir -p ~/.kube && echo "$KUBECONFIG_B64" | base64 -d > ~/.kube/config && chmod 600 ~/.kube/config
+          kubectl -n "$NAMESPACE" get deploy n8n
+      - name: Check image exists on Docker Hub
+        run: docker manifest inspect "n8nio/n8n:$VERSION" >/dev/null || { echo "::error::n8nio/n8n:$VERSION introuvable"; exit 1; }
+      # Recreate : quelques dizaines de secondes de coupure, migrations de base au démarrage.
+      - name: Deploy
+        run: |
+          kubectl -n "$NAMESPACE" set image deploy/n8n n8n="n8nio/n8n:$VERSION"
+          kubectl -n "$NAMESPACE" rollout status deploy/n8n --timeout=600s || {
+            echo "::error::rollout en échec : retour à la version précédente"
+            kubectl -n "$NAMESPACE" rollout undo deploy/n8n; exit 1; }
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 18); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$N8N_URL/healthz/readiness" || true)
+            echo "readiness -> $code"; [ "$code" = "200" ] && exit 0; sleep 10
+          done
+          echo "::error::Smoke test en échec"; exit 1
+      - name: Summary
+        if: always()
+        run: |
+          echo "## Moteur n8n -> $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "Reporter la version dans deploy/k3s/n8n.yaml et platform-k3s/apps/n8n.yaml, puis lancer \`node scripts/n8n.mjs catalog\`." >> "$GITHUB_STEP_SUMMARY"
+
+  workflows:
+    needs: [validate, engine]
+    if: >-
+      always() && needs.validate.result == 'success'
+      && (needs.engine.result == 'success' || needs.engine.result == 'skipped')
+      && github.ref == 'refs/heads/main'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: { name: dev, url: "${{ env.N8N_URL }}" }
+    permissions: { contents: read }
+    env:
+      N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Push workflows
+        id: push
+        run: |
+          if [ -z "$N8N_API_KEY" ]; then
+            echo "::warning::Secret N8N_API_KEY absent : workflows non déployés (scripts/master-bootstrap.sh, étape owner)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          flags=""
+          [ "${{ github.event.inputs.prune }}" = "true" ] && flags="--prune"
+          node scripts/n8n.mjs push $flags | tee push.log
+      - name: Smoke test
+        if: steps.push.outputs.ready == 'true'
+        run: |
+          for i in $(seq 1 6); do
+            body=$(curl -s --max-time 20 "$N8N_URL/webhook/ping" || true)
+            echo "ping -> $body"; echo "$body" | grep -q '"status":"ok"' && exit 0; sleep 10
+          done
+          echo "::error::/webhook/ping ne répond pas"; exit 1
+      - name: Summary
+        if: always() && steps.push.outputs.ready == 'true'
+        run: |
+          echo "## Workflows n8n" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; node scripts/n8n.mjs list >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"

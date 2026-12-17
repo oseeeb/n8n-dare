@@ -1,0 +1,180 @@
+{
+  "name": "Routeur pawaPay - réception démo",
+  "active": true,
+  "tags": [
+    "pawapay",
+    "exemple"
+  ],
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "6de42ce1-f10c-428e-9308-55191d4cbfd8",
+      "name": "POST /webhook/router/demo",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "655a5839-6064-4f3d-9432-847d9961227a",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "router/demo",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "e3d3f36d-368d-4502-9f81-5891bc3444f9",
+      "name": "Vérifier la signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Vérifie la signature du routeur de callbacks pawaPay (contrat X-Router-*) :\n// X-Router-Signature = \"sha256=\" + hex(HMAC-SHA256(secret, timestamp + \".\" + corps brut)).\n// Le secret est celui affiché par le routeur à la création de la plateforme,\n// posé dans le secret Kubernetes n8n-workflow-env sous WF_ROUTER_SECRET_DEMO.\nconst crypto = require('crypto');\nconst item = $input.first();\nconst h = item.json.headers || {};\nconst secret = $env.WF_ROUTER_SECRET_DEMO;\nconst ts = h['x-router-timestamp'] || '';\nconst sig = h['x-router-signature'] || '';\nconst raw = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n\nlet valid = false;\nlet reason = '';\nif (!secret) reason = 'secret WF_ROUTER_SECRET_DEMO absent';\nelse if (!ts || !sig.startsWith('sha256=')) reason = 'en-têtes de signature absents';\nelse if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) reason = 'horodatage hors fenêtre de 5 minutes';\nelse {\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + raw).digest('hex');\n  valid = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));\n  if (!valid) reason = 'signature invalide';\n}\n\nlet payload = {};\ntry { payload = JSON.parse(raw); } catch (e) { valid = false; reason = 'corps non JSON'; }\n\nreturn [{ json: {\n  valid,\n  reason,\n  eventId: h['x-router-event-id'] || null,\n  eventType: h['x-router-event-type'] || null,\n  attempt: Number(h['x-router-attempt'] || 0),\n  paymentId: payload.depositId || payload.refundId || payload.checkoutId || null,\n  paymentStatus: payload.status || null,\n  payload,\n} }];\n"
+      }
+    },
+    {
+      "id": "e11582fb-bb9a-4c93-a1e9-2d481e060aac",
+      "name": "Signature valide ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "191eeb03-38e3-438c-895c-229195d36da8",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fb9ae765-f32c-4553-a300-1b996da878e0",
+      "name": "Traitement métier",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        720,
+        -100
+      ],
+      "parameters": {},
+      "notes": "Remplacer par le traitement réel. Le routeur livre « au moins une fois » : dédupliquer sur eventId ou paymentId."
+    },
+    {
+      "id": "291f2668-5173-4a93-9b12-aa6492ce2ba5",
+      "name": "200 accepté",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        960,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, eventId: $('Vérifier la signature').item.json.eventId }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "1e7ded28-cfb5-4687-a356-8daac64a2df3",
+      "name": "401 refusé",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: false, reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "POST /webhook/router/demo": {
+      "main": [
+        [
+          {
+            "node": "Vérifier la signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vérifier la signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valide ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valide ?": {
+      "main": [
+        [
+          {
+            "node": "Traitement métier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "401 refusé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Traitement métier": {
+      "main": [
+        [
+          {
+            "node": "200 accepté",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+.cache/
+node_modules/
+.env
+*.secret
+.secret
+deploy/k3s/*secret*.yaml

@@ -1,0 +1,58 @@
+# apps/n8n-cicd.yaml - identite du pipeline GitHub Actions dans le cluster
+# (calque de apps/pawapay-router-cicd.yaml). Droits limites au namespace n8n :
+# changer l image du Deployment (montee de version de n8n), suivre et annuler
+# un rollout. Ni secrets, ni autres namespaces. Les workflows, eux, passent par
+# l API publique de n8n (secret GitHub N8N_API_KEY), pas par kubectl.
+# Kubeconfig restreint pose dans le secret GitHub KUBECONFIG_B64 du depot
+# oseeeb/n8n-dare par scripts/master-bootstrap.sh.
+# Revoquer : kubectl -n n8n delete secret github-deployer-token, puis
+# re-appliquer ce fichier et relancer le bootstrap (etape cicd).
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: github-deployer
+  namespace: n8n
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: github-deployer
+  namespace: n8n
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: github-deployer
+  namespace: n8n
+subjects:
+  - kind: ServiceAccount
+    name: github-deployer
+    namespace: n8n
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: github-deployer
+---
+# Jeton longue duree (k8s >= 1.24 ne le cree plus automatiquement)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: github-deployer-token
+  namespace: n8n
+  annotations:
+    kubernetes.io/service-account.name: github-deployer
+type: kubernetes.io/service-account-token

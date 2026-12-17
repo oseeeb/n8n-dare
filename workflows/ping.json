@@ -1,0 +1,58 @@
+{
+  "name": "Ping",
+  "active": true,
+  "tags": [
+    "infra"
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  },
+  "nodes": [
+    {
+      "id": "7a575c01-df11-4d21-921c-e2881d596939",
+      "name": "GET /webhook/ping",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "ping",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "8d97752f-ce5a-4617-b3c0-0f34af30fd1d"
+    },
+    {
+      "id": "1626c60b-3fe6-46d7-858b-5567cbe7e51b",
+      "name": "Répondre",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'ok', workflow: $workflow.name, at: $now.toISO() }) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "GET /webhook/ping": {
+      "main": [
+        [
+          {
+            "node": "Répondre",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
