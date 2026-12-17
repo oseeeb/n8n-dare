@@ -1,10 +1,13 @@
 # Déploiement sur le cluster k3s de développement
 
-**État : à déployer.** Manifestes, script d'amorçage et pipeline prêts ; l'image, les variables
-d'environnement, les sondes, le système de fichiers en lecture seule et l'outil `scripts/n8n.mjs` ont
-été testés le 2026-12-17 dans des conteneurs locaux (n8n 2.49.9 + Postgres 16), **pas encore sur le
-cluster**. Même démarche que pour `pawapay-router` (`oseeeb/passerelle-callback-dare`,
-`DEPLOIEMENT-K3S.md`).
+**État : déployé le 2026-12-17** sur le master `mail.osee-dev.cm` par `scripts/master-bootstrap.sh`,
+étape par étape (n8n 2.49.9, Postgres 16.4). Vérifié sur le cluster : migrations et rollout, compte
+propriétaire et clé d'API créés avant l'Ingress, certificat `n8n-tls` (échéance 2027-03-17),
+`/healthz/readiness` → 200, droits restreints de `github-deployer`, pipeline `cicd.yml` (push des
+workflows et test de fumée), `GET /webhook/ping` → 200, `POST /webhook/router/demo` sans signature → 401.
+**Reste à faire** : brancher une plateforme du routeur (`WF_ROUTER_SECRET_*`, voir plus bas) ; la
+vérification HMAC avec une signature valide n'a donc pas encore été jouée sur le cluster. Même
+démarche que pour `pawapay-router` (`oseeeb/passerelle-callback-dare`, `DEPLOIEMENT-K3S.md`).
 
 ## Fiche de l'application
 
@@ -35,6 +38,17 @@ cluster**. Même démarche que pour `pawapay-router` (`oseeeb/passerelle-callbac
   JavaScript est utilisé dans les nœuds Code).
 - **Le premier visiteur de l'éditeur devient propriétaire** : le compte est créé par port-forward avant
   l'Ingress (étape `owner`).
+
+Constats du déploiement sur le cluster (2026-12-17) :
+
+- Avec `N8N_PROTOCOL=https`, le cookie de session est `Secure` : le curl 7.29 du master ne le renvoie
+  pas en HTTP par le port-forward, et l'étape `owner` s'arrêtait sur « session n8n invalide » après
+  avoir créé le compte. Le script lève désormais ce drapeau dans son fichier de cookies temporaire.
+- La clé `N8N_PASSWORD`, le rôle et la base `n8n` (vide) existaient déjà avant l'étape `db`, qui n'a
+  fait que réaligner le mot de passe du rôle.
+- Le workflow `Ping` n'enregistre pas ses exécutions réussies (`saveDataSuccessExecution: none`) :
+  `executions "Ping"` reste vide, c'est attendu.
+- Démarrage à froid : environ 3 min (tirage de l'image et migrations) ; à chaud, 468 Mi de mémoire.
 
 ## Mise en place (sur le master)
 
