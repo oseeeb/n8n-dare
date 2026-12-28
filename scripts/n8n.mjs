@@ -3,7 +3,7 @@
 // No dependencies (Node >= 20). Usage: node scripts/n8n.mjs help
 //
 // Environment:
-//   N8N_URL      base URL of the instance (default https://n8n.167.86.124.136.nip.io)
+//   N8N_URL      base URL of the instance (default https://n8n.osee.dev)
 //   N8N_API_KEY  public API key (n8n UI > Settings > n8n API). Never printed.
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname, basename, resolve } from 'node:path';
@@ -15,7 +15,7 @@ const WF_DIR = join(ROOT, 'workflows');
 const CACHE_DIR = join(ROOT, '.cache');
 const MANIFEST = join(ROOT, 'deploy/k3s/n8n.yaml');
 const MANAGED_TAG = 'git';
-const N8N_URL = (process.env.N8N_URL || 'https://n8n.167.86.124.136.nip.io').replace(/\/+$/, '');
+const N8N_URL = (process.env.N8N_URL || 'https://n8n.osee.dev').replace(/\/+$/, '');
 
 // Keys the public API accepts on POST/PUT /workflows (anything else is a 400).
 const SETTINGS_KEYS = [

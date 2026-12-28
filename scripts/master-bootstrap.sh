@@ -19,7 +19,7 @@ set -euo pipefail
 
 REPO="oseeeb/n8n-dare"
 NS="n8n"
-HOST="n8n.167.86.124.136.nip.io"
+HOST="n8n.osee.dev"
 PLATFORM="${PLATFORM:-/root/projects/platform-k3s}"
 APPS="$PLATFORM/apps"
 CREDS_FILE="${CREDS_FILE:-$PLATFORM/.credentials}"
@@ -157,8 +157,8 @@ step_ingress() {
   say "ingress : exposition HTTPS"
   kubectl apply --dry-run=server -f "$APPS/n8n.yaml" >/dev/null
   kubectl apply -f "$APPS/n8n.yaml"
-  kubectl -n "$NS" wait certificate n8n-tls --for=condition=Ready --timeout=300s \
-    || echo "   certificat pas encore prêt : kubectl -n $NS describe certificate n8n-tls"
+  kubectl -n "$NS" wait certificate n8n-osee-dev-tls --for=condition=Ready --timeout=300s \
+    || echo "   certificat pas encore prêt : kubectl -n $NS describe certificate n8n-osee-dev-tls"
   for _ in $(seq 1 12); do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$HOST/healthz/readiness" || true)"
     [ "$code" = "200" ] && break; sleep 5

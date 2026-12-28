@@ -1,12 +1,15 @@
 # Application n8n : moteur de workflows (image officielle n8nio/n8n), depot
 # github.com/oseeeb/n8n-dare. Les workflows sont ecrits dans le depot
 # (workflows/*.json, souvent par Claude Code) et pousses par l'API publique.
-# Etat : A DEPLOYER (manifeste prepare le 2026-12-17, teste hors cluster).
+# Etat : EN SERVICE depuis le 2026-12-17 ; passage a n8n.osee.dev prepare le 2026-12-28.
 #
 # Contenu : Namespace n8n, PVC n8n-data, Deployment n8n (1 replica, Recreate :
 # n8n migre sa base au demarrage et le volume est RWO), Service n8n, Ingress
-# n8n.167.86.124.136.nip.io en HTTPS (editeur /, webhooks /webhook/*, API
-# publique /api/v1).
+# n8n.osee.dev en HTTPS (editeur /, webhooks /webhook/*, API publique
+# /api/v1). osee.dev est le domaine de la societe : outils internes et
+# adresses declarees aux plateformes (OAuth, webhooks Meta/TikTok/X).
+# L'ancienne adresse n8n.167.86.124.136.nip.io reste servie pendant la
+# transition (deuxieme regle de l'Ingress).
 #
 # Dependances plateforme : Postgres, base et role "n8n" (mot de passe : cle
 # N8N_PASSWORD du secret platform-postgres-apps). n8n 2.x signale Postgres 16
@@ -85,10 +88,10 @@ spec:
             # Sans IPv6 dans le pod, l'ecoute par defaut sur "::" fait planter n8n.
             - {name: N8N_LISTEN_ADDRESS, value: "0.0.0.0"}
             - {name: N8N_PORT, value: "5678"}
-            - {name: N8N_HOST, value: "n8n.167.86.124.136.nip.io"}
+            - {name: N8N_HOST, value: "n8n.osee.dev"}
             - {name: N8N_PROTOCOL, value: "https"}
-            - {name: N8N_EDITOR_BASE_URL, value: "https://n8n.167.86.124.136.nip.io/"}
-            - {name: WEBHOOK_URL, value: "https://n8n.167.86.124.136.nip.io/"}
+            - {name: N8N_EDITOR_BASE_URL, value: "https://n8n.osee.dev/"}
+            - {name: WEBHOOK_URL, value: "https://n8n.osee.dev/"}
             - {name: N8N_PROXY_HOPS, value: "1"}
             - {name: GENERIC_TIMEZONE, value: "Africa/Douala"}
             - {name: TZ, value: "Africa/Douala"}
@@ -174,10 +177,23 @@ metadata:
     cert-manager.io/cluster-issuer: letsencrypt-prod
 spec:
   ingressClassName: nginx
+  # Un certificat par hote : un echec de renouvellement sur nip.io (quotas
+  # partages) ne bloque pas celui de osee.dev.
   tls:
+    - hosts: [n8n.osee.dev]
+      secretName: n8n-osee-dev-tls
+    # Ancienne adresse, gardee pendant la transition (liens deja envoyes,
+    # outils pas encore mis a jour). A retirer ensuite avec sa regle.
     - hosts: [n8n.167.86.124.136.nip.io]
       secretName: n8n-tls
   rules:
+    - host: n8n.osee.dev
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: n8n, port: {name: http}}
     - host: n8n.167.86.124.136.nip.io
       http:
         paths:

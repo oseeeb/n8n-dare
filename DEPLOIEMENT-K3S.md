@@ -21,7 +21,7 @@ démarche que pour `pawapay-router` (`oseeeb/passerelle-callback-dare`, `DEPLOIE
 | Redis / MinIO / mail | non |
 | Volume | PVC `n8n-data` 2 Gi (`local-path`) sur `/home/node/.n8n` |
 | Secrets | `n8n-secrets` (fichiers : mot de passe base, `N8N_ENCRYPTION_KEY`) ; `n8n-workflow-env` (variables `WF_*` pour les workflows) — noms dans `deploy/k3s/env.example` |
-| Hôte public | `https://n8n.167.86.124.136.nip.io` (cert-manager, `letsencrypt-prod`) |
+| Hôte public | `https://n8n.osee.dev` (cert-manager, `letsencrypt-prod`) |
 | Ressources | `200m/512Mi → 1 CPU/1Gi` |
 | Livraison continue | workflows : à chaque merge sur `main` ; moteur : lancement manuel avec `n8n_version` |
 
@@ -70,7 +70,7 @@ scripts/master-bootstrap.sh cicd      # github-deployer, KUBECONFIG_B64
 
 (`scripts/master-bootstrap.sh all` enchaîne le tout.) Chaque étape est idempotente ; `n8n-secrets`
 n'est jamais écrasé. Ensuite : `gh workflow run cicd.yml --repo oseeeb/n8n-dare` pour pousser les
-workflows d'exemple, puis `curl https://n8n.167.86.124.136.nip.io/webhook/ping`.
+workflows d'exemple, puis `curl https://n8n.osee.dev/webhook/ping`.
 
 À reporter dans `platform-k3s` comme pour le routeur : ligne `N8N_PASSWORD` dans
 `phase0/gen-secrets.sh` et dans le Job `postgres-provision` ; mention de l'application dans le README
@@ -88,7 +88,7 @@ et le CLAUDE.md de `platform-k3s`.
 ## Brancher le routeur de callbacks pawaPay
 
 1. Dans le routeur (`/admin`), créer la plateforme (ex. code `demo`) avec l'URL de dépôt
-   `https://n8n.167.86.124.136.nip.io/webhook/router/demo` ; noter le secret HMAC affiché une seule fois.
+   `https://n8n.osee.dev/webhook/router/demo` ; noter le secret HMAC affiché une seule fois.
 2. Le poser pour n8n :
    `kubectl -n n8n patch secret n8n-workflow-env --type merge -p '{"stringData":{"WF_ROUTER_SECRET_DEMO":"<secret>"}}'`
    puis `kubectl -n n8n rollout restart deploy/n8n`.
@@ -103,4 +103,31 @@ et le CLAUDE.md de `platform-k3s`.
   moteur ; les webhooks reçus pendant ce temps échouent (le routeur relance, un appelant tiers peut ne pas le faire).
 - **Webhooks publics** : `/webhook/*` est ouvert à qui connaît l'URL ; chaque workflow authentifie
   ses appels (signature HMAC, en-tête via credential *Header Auth*, etc.).
-- **Certificat `nip.io`** : quotas Let's Encrypt partagés ; vérifier `kubectl -n n8n get certificate n8n-tls`.
+- **Certificats** : `n8n-osee-dev-tls` pour `n8n.osee.dev` ; `n8n-tls` pour l'ancienne adresse `nip.io` (quotas
+  Let's Encrypt partagés, renouvellement incertain : raison de plus pour la retirer). `kubectl -n n8n get certificate`.
+
+## Passage à `n8n.osee.dev` (préparé le 2026-12-28)
+
+osee.dev est le domaine de la société : il porte les outils internes et les adresses déclarées aux plateformes
+(retours OAuth, webhooks Meta, TikTok et X). Voir `docs/organisation-multi-marques.md`. Le domaine `.dev` impose
+HTTPS (HSTS préchargé dans les navigateurs) : le certificat Let's Encrypt est obligatoire, pas facultatif.
+
+Ordre à respecter (la PR ne doit être mergée qu'à l'étape 4, sinon le pipeline pousse vers une adresse qui ne répond pas) :
+
+1. **DNS** : enregistrement `A` `n8n.osee.dev` → `167.86.124.136` (TTL court au début). Vérifier :
+   `dig +short n8n.osee.dev` depuis le master.
+2. **Manifeste sur le master** : reporter `deploy/k3s/n8n.yaml` de la PR dans `platform-k3s/apps/n8n.yaml`
+   (variables `N8N_HOST`, `N8N_EDITOR_BASE_URL`, `WEBHOOK_URL`, et l'Ingress à deux hôtes), puis
+   `kubectl apply --dry-run=server -f apps/n8n.yaml`, `kubectl apply -f apps/n8n.yaml`,
+   `kubectl -n n8n rollout status deploy/n8n`.
+3. **Certificat** : `kubectl -n n8n wait certificate n8n-osee-dev-tls --for=condition=Ready --timeout=300s`, puis
+   `curl -s https://n8n.osee.dev/healthz/readiness` → 200 et `curl -s https://n8n.osee.dev/webhook/ping`.
+4. **Merger la PR** : le pipeline pousse désormais vers `https://n8n.osee.dev` (même clé d'API).
+5. **Clients** : `N8N_URL` par défaut du script mis à jour par la PR ; dans une session Claude Code cloud,
+   autoriser l'hôte `n8n.osee.dev` (voir `ACCES.md`).
+6. **Plus tard** : quand plus rien n'utilise l'ancienne adresse, retirer son entrée `tls` et sa règle de
+   l'Ingress, puis `kubectl -n n8n delete certificate n8n-tls; kubectl -n n8n delete secret n8n-tls`.
+
+L'envoi des événements de KToon vers n8n n'est pas concerné : il passe par l'adresse interne
+`http://n8n.n8n.svc.cluster.local`. Les liens de formulaires de validation déjà envoyés pointent vers l'ancienne
+adresse, qui reste servie : ils continuent de fonctionner.

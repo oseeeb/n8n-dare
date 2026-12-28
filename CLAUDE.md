@@ -11,11 +11,13 @@ Langue : français pour la doc, les noms de nœuds et les messages ; anglais pou
 - `DEPLOIEMENT-K3S.md` : fiche de l'application et mise en place sur le master.
 - `CICD.md` : ce que fait le pipeline, montée de version de n8n.
 - `ACCES.md` : URL, où sont les identifiants (jamais les valeurs).
+- `docs/organisation-multi-marques.md` : domaines (osee.dev pour la société et ses outils, un domaine par
+  marque), organisation des comptes Meta / TikTok / X / Telegram, conventions des workflows multi-marques.
 
 ## 2. Boucle de travail
 
 ```bash
-export N8N_URL=https://n8n.167.86.124.136.nip.io   # défaut du script
+export N8N_URL=https://n8n.osee.dev   # défaut du script
 export N8N_API_KEY=…                                # .credentials du master, ligne « n8n api-key » ; ne jamais l'afficher
 
 node scripts/n8n.mjs catalog                 # une fois par version de n8n (docker requis) -> .cache/
@@ -24,7 +26,7 @@ node scripts/n8n.mjs node "google sheets"    # recherche par mot
 node scripts/n8n.mjs validate                # contrôle hors ligne (aussi en CI)
 node scripts/n8n.mjs push workflows/x.json --dry-run
 node scripts/n8n.mjs push workflows/x.json   # crée ou met à jour par nom, tags, activation
-curl -s https://n8n.167.86.124.136.nip.io/webhook/<path>   # déclencher
+curl -s https://n8n.osee.dev/webhook/<path>   # déclencher
 node scripts/n8n.mjs executions "<nom>" --data --items     # parcours nœud par nœud, erreurs, items
 node scripts/n8n.mjs pull "<nom>"            # rapatrier un workflow retouché dans l'éditeur
 ```
@@ -65,7 +67,7 @@ Pas d'`id`, `versionId`, `createdAt`, `pinData` au niveau du workflow : ils sont
    Les nœuds Webhook ont aussi un `webhookId` (UUID) stable.
 5. **Webhooks** : `path` en minuscules, préfixé par le domaine (`pawapay/…`, `ktoon/…`), unique dans le
    dépôt (vérifié). Préférer `responseMode: "responseNode"` + nœud *Respond to Webhook* pour maîtriser le
-   code HTTP. URL de production : `https://n8n.167.86.124.136.nip.io/webhook/<path>`.
+   code HTTP. URL de production : `https://n8n.osee.dev/webhook/<path>`.
 6. **Secrets : jamais dans le JSON.** `validate` refuse les motifs courants (clés `sk-…`, jetons GitHub,
    JWT, hexadécimal de 64 caractères, paramètres `password|secret|token` en clair). Deux mécanismes :
    - **credentials n8n** (API tierces : Slack, Google, HTTP Header Auth…) : créés **à la main dans
@@ -98,7 +100,7 @@ Pas d'`id`, `versionId`, `createdAt`, `pinData` au niveau du workflow : ils sont
   (`sha256=hex(HMAC-SHA256(secret, timestamp + "." + corps brut))`, fenêtre de 5 min) sur le corps
   **brut** (option `rawBody` du webhook, lu dans `binary.data`), répond 200 ou 401. Modèle à copier
   pour brancher une vraie plateforme : URL de callback à déclarer dans le routeur =
-  `https://n8n.167.86.124.136.nip.io/webhook/router/<code>`.
+  `https://n8n.osee.dev/webhook/router/<code>`.
 
 ## 4. Ce qui a été vérifié (n8n 2.49.9, Postgres 16, conteneur local, 2026-12-17)
 
@@ -113,7 +115,7 @@ sur le cluster** : signature HMAC valide (aucune plateforme du routeur branchée
 ## 5. Infra (rappel)
 
 - Namespace `n8n`, Deployment `n8n` (1 réplica, `Recreate`), PVC `n8n-data`, Ingress TLS
-  `n8n.167.86.124.136.nip.io`. Manifeste de référence : `platform-k3s/apps/n8n.yaml` sur le master
+  `n8n.osee.dev`. Manifeste de référence : `platform-k3s/apps/n8n.yaml` sur le master
   (copie : `deploy/k3s/n8n.yaml`). Ne jamais `kubectl apply -f apps/` en bloc, ne pas toucher aux
   autres namespaces, ne jamais afficher un secret.
 - Version de n8n épinglée dans le manifeste. Monter de version : PR qui change les deux copies du
