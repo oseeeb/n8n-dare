@@ -14,7 +14,7 @@ du routeur de callbacks pawaPay, et un dépôt où les **workflows sont des fich
 
  ┌──────────────────────── cluster k3s (mail.osee-dev.cm) ────────────────────────┐
  │  ns n8n : Deployment n8n ── Postgres (ns platform, base n8n) ── PVC n8n-data   │
- │           Ingress https://n8n.167.86.124.136.nip.io  (éditeur, /webhook/*, /api/v1) │
+ │           Ingress https://n8n.osee.dev  (éditeur, /webhook/*, /api/v1) │
  │                                                                                │
  │  ns pawapay-router : routeur ──POST signé HMAC──► /webhook/router/<code>        │
  │  ns ktoon : backend ◄── HTTP Request (http://backend.ktoon.svc.cluster.local)   │
