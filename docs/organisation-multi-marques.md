@@ -8,7 +8,7 @@ quoi, pour que chaque nouvelle marque s'ajoute sans refaire l'existant.
 
 | Rôle | Domaine | Porte |
 |---|---|---|
-| **Société (opératrice)** | `osee.dev` | Comptes développeur (Meta, TikTok, X), portefeuille d'entreprise Meta, outils internes : `n8n.osee.dev` (webhooks des plateformes, retours OAuth), page de confidentialité de l'outil `osee.dev/privacy`, e-mail `dev@osee.dev` |
+| **Société (opératrice)** | `osee.dev` | Comptes développeur (Meta, TikTok, X), portefeuille d'entreprise Meta, outils internes : `n8n.osee.dev` (webhooks des plateformes, retours OAuth), site et page de confidentialité de l'outil `web.osee.dev/privacy/` (dépôt `Dare-Solutions/resume`), e-mail `dev@osee.dev` |
 | **Marque (application)** | domaine de production propre | Site public, liens des posts (avec UTM), images de partage, conditions d'utilisation et confidentialité de la marque, comptes sociaux de la marque, e-mail de la marque |
 | **Développement** | `*.osee.dev` (ex. `ktoon.osee.dev`) | Versions de développement des applications ; elles envoient leurs événements à des workflows ou une instance n8n de test |
 
